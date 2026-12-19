@@ -10,20 +10,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: Install OCI CLI
-        run: |
-          curl -Ls https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.sh -o install.sh
-          bash install.sh --accept-all-defaults
-          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - name: Install OCI SDK
+        run: pip3 install oci
 
-      - name: Setup OCI config and SSH key
+      - name: Setup OCI config
         env:
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
         run: |
           mkdir -p "$HOME/.oci"
           printf '%s\n' "$OCI_PRIVATE_KEY" > "$HOME/.oci/oci_api_key.pem"
           chmod 600 "$HOME/.oci/oci_api_key.pem"
-          chmod 700 "$HOME/.oci"
           cat > "$HOME/.oci/config" <<'CFGEOF'
           [DEFAULT]
           user=ocid1.user.oc1..aaaaaaaa3vqfcoiemrbzpghwr7atqpjnlphjqey3p6au44n66nscdnkju7ia
@@ -32,40 +28,55 @@ jobs:
           region=ap-osaka-1
           key_file=/home/runner/.oci/oci_api_key.pem
           CFGEOF
-          cat > "$HOME/.oci/ssh_pub.txt" <<'KEYEOF'
-          ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC6TV07G6mPBx1eQXS3iVd4A0AArAGyT6eUtIl6lduh2D4YbWl6aFWQF3Rn6Z0GxjlmTOt3ATVd/6xd5a0RVCsIMX4/DaSZ4mpplDKpne2F+VwyIn4ZyA4Hw8MidsTX996LeEuST4wETxfbXnLjHgutqAR5CivAzMSKfeB+pzDjhoxrzvoTWGZPnifbjbMzUZpjqEmq61yqsAiYdOTHSy7IfiMWqDOmaO/TeLcYwsqqg+f1oLPgDx6Pq8bLs5RVto2DuNf1duTs8FShnpwbbMwtENtDg0zaHGhTrXBeB4Euln2Y+YpRLYOPUdBPWB6Oo1As2QyxXdKlbvatJOuN5AP7 2403@education
-          KEYEOF
-          chmod 600 "$HOME/.oci/config" "$HOME/.oci/ssh_pub.txt"
 
-      - name: Try to grab ARM instance
+      - name: Grab ARM instance
         env:
           SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
         run: |
-          export OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARN=true
-          set +e
-          EXIST=$(oci compute instance list --compartment-id "ocid1.tenancy.oc1..aaaaaaaaozo5jy7jis3dt6q2r5wn7j3q5rpgc3gn75dxi5qrlmrv7itfii4a" --display-name "arm-free-01" --query "data[?lifecycle-state!='Terminated'].id | [0]" --raw-output 2>/dev/null)
-          case "$EXIST" in
-            ocid1.instance.*) echo "ALREADY EXISTS: $EXIST"; exit 0 ;;
-          esac
-          OUT=$(oci compute instance launch \
-            --compartment-id "ocid1.tenancy.oc1..aaaaaaaaozo5jy7jis3dt6q2r5wn7j3q5rpgc3gn75dxi5qrlmrv7itfii4a" \
-            --availability-domain "AP-OSAKA-1-AD-1" \
-            --shape VM.Standard.A1.Flex \
-            --shape-config '{"ocpus":1,"memoryInGBs":6}' \
-            --subnet-id "ocid1.subnet.oc1.ap-osaka-1.aaaaaaaaxfhwg7wtd3zqfytdxlo62uzwlewfkeaxsco7ymwgyzfenn7pr6uq" \
-            --image-id "ocid1.image.oc1.ap-osaka-1.aaaaaaaa6khppijkczxyz27cck4wiwitvtffgj52vd6ttcgfsrhuqtewkc3q" \
-            --ssh-authorized-keys-file "$HOME/.oci/ssh_pub.txt" \
-            --assign-public-ip true \
-            --display-name arm-free-01 \
-            --query 'data.id' --raw-output 2>&1)
-          OCID=$(echo "$OUT" | grep -oE 'ocid1\.instance\.[a-zA-Z0-9._-]+' | head -1)
-          if [ -n "$OCID" ]; then
-            echo "SUCCESS: $OCID"
-            curl -sS -X POST "https://sctapi.ftqq.com/${SERVERCHAN_KEY}.send" \
-              --data-urlencode "title=Oracle ARM 抢到了！" \
-              --data-urlencode "desp=实例已创建成功，OCID: $OCID" || true
-          else
-            echo "FAIL: $(echo "$OUT" | tr '\n' ' ' | grep -oE '(Out of host capacity|Out of capacity|LimitExceeded|TooManyRequests|Unauthorized|NotAuthorized|InvalidParameter|ServiceError|Error[^,]{0,120})' | head -3 | tr '\n' ' ')"
-            echo "RAW: $(echo "$OUT" | tr '\n' ' ' | cut -c1-400)"
-          fi
-          exit 0
+          cat > "$HOME/grab.py" <<'PYEOF'
+          import os, urllib.request, urllib.parse
+          import oci
+          from oci.core.models import LaunchInstanceDetails, LaunchInstanceShapeConfigDetails, InstanceSourceViaImageDetails
+
+          TENANCY = "ocid1.tenancy.oc1..aaaaaaaaozo5jy7jis3dt6q2r5wn7j3q5rpgc3gn75dxi5qrlmrv7itfii4a"
+          PUBKEY = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC6TV07G6mPBx1eQXS3iVd4A0AArAGyT6eUtIl6lduh2D4YbWl6aFWQF3Rn6Z0GxjlmTOt3ATVd/6xd5a0RVCsIMX4/DaSZ4mpplDKpne2F+VwyIn4ZyA4Hw8MidsTX996LeEuST4wETxfbXnLjHgutqAR5CivAzMSKfeB+pzDjhoxrzvoTWGZPnifbjbMzUZpjqEmq61yqsAiYdOTHSy7IfiMWqDOmaO/TeLcYwsqqg+f1oLPgDx6Pq8bLs5RVto2DuNf1duTs8FShnpwbbMwtENtDg0zaHGhTrXBeB4Euln2Y+YpRLYOPUdBPWB6Oo1As2QyxXdKlbvatJOuN5AP7 2403@education"
+
+          config = oci.config.from_file("/home/runner/.oci/config")
+          compute = oci.core.ComputeClient(config)
+
+          existing = compute.list_instances(TENANCY, display_name="arm-free-01").data
+          if existing:
+              print("ALREADY EXISTS:", existing[0].id)
+              raise SystemExit(0)
+
+          details = LaunchInstanceDetails(
+              compartment_id=TENANCY,
+              availability_domain="AP-OSAKA-1-AD-1",
+              shape="VM.Standard.A1.Flex",
+              shape_config=LaunchInstanceShapeConfigDetails(ocpus=1.0, memory_in_gbs=6.0),
+              source_details=InstanceSourceViaImageDetails(
+                  image_id="ocid1.image.oc1.ap-osaka-1.aaaaaaaa6khppijkczxyz27cck4wiwitvtffgj52vd6ttcgfsrhuqtewkc3q"
+              ),
+              subnet_id="ocid1.subnet.oc1.ap-osaka-1.aaaaaaaaxfhwg7wtd3zqfytdxlo62uzwlewfkeaxsco7ymwgyzfenn7pr6uq",
+              ssh_authorized_keys=PUBKEY,
+              assign_public_ip=True,
+              display_name="arm-free-01",
+          )
+          try:
+              resp = compute.launch_instance(details)
+              ocid = resp.data.id
+              print("SUCCESS:", ocid)
+              key = os.environ.get("SERVERCHAN_KEY", "")
+              if key:
+                  url = "https://sctapi.ftqq.com/%s.send" % key
+                  data = urllib.parse.urlencode(
+                      {"title": "Oracle ARM 抢到了！", "desp": "实例已创建，OCID: " + ocid}
+                  ).encode("utf-8")
+                  try:
+                      urllib.request.urlopen(url, data, timeout=10)
+                  except Exception as e:
+                      print("PUSH FAILED:", e)
+          except oci.exceptions.ServiceError as e:
+              print("FAIL:", e.status, e.code, e.message)
+          PYEOF
+          python3 "$HOME/grab.py"
