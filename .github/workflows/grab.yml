@@ -36,7 +36,7 @@ jobs:
           cat > "$HOME/grab.py" <<'PYEOF'
           import os, urllib.request, urllib.parse
           import oci
-          from oci.core.models import LaunchInstanceDetails, LaunchInstanceShapeConfigDetails, InstanceSourceViaImageDetails
+          from oci.core.models import LaunchInstanceDetails, LaunchInstanceShapeConfigDetails, InstanceSourceViaImageDetails, CreateVnicDetails
 
           TENANCY = "ocid1.tenancy.oc1..aaaaaaaaozo5jy7jis3dt6q2r5wn7j3q5rpgc3gn75dxi5qrlmrv7itfii4a"
           PUBKEY = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC6TV07G6mPBx1eQXS3iVd4A0AArAGyT6eUtIl6lduh2D4YbWl6aFWQF3Rn6Z0GxjlmTOt3ATVd/6xd5a0RVCsIMX4/DaSZ4mpplDKpne2F+VwyIn4ZyA4Hw8MidsTX996LeEuST4wETxfbXnLjHgutqAR5CivAzMSKfeB+pzDjhoxrzvoTWGZPnifbjbMzUZpjqEmq61yqsAiYdOTHSy7IfiMWqDOmaO/TeLcYwsqqg+f1oLPgDx6Pq8bLs5RVto2DuNf1duTs8FShnpwbbMwtENtDg0zaHGhTrXBeB4Euln2Y+YpRLYOPUdBPWB6Oo1As2QyxXdKlbvatJOuN5AP7 2403@education"
@@ -58,8 +58,8 @@ jobs:
                   image_id="ocid1.image.oc1.ap-osaka-1.aaaaaaaa6khppijkczxyz27cck4wiwitvtffgj52vd6ttcgfsrhuqtewkc3q"
               ),
               subnet_id="ocid1.subnet.oc1.ap-osaka-1.aaaaaaaaxfhwg7wtd3zqfytdxlo62uzwlewfkeaxsco7ymwgyzfenn7pr6uq",
-              ssh_authorized_keys=PUBKEY,
-              assign_public_ip=True,
+              metadata={"ssh_authorized_keys": PUBKEY},
+              create_vnic_details=CreateVnicDetails(assign_public_ip=True),
               display_name="arm-free-01",
           )
           try:
