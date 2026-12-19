@@ -43,6 +43,11 @@ jobs:
 
           config = oci.config.from_file("/home/runner/.oci/config")
           compute = oci.core.ComputeClient(config)
+          identity = oci.identity.IdentityClient(config)
+
+          ads = identity.list_availability_domains(TENANCY).data
+          AD = ads[0].name
+          print("AVAILABILITY DOMAIN:", AD)
 
           existing = compute.list_instances(TENANCY, display_name="arm-free-01").data
           if existing:
@@ -51,15 +56,17 @@ jobs:
 
           details = LaunchInstanceDetails(
               compartment_id=TENANCY,
-              availability_domain="AP-OSAKA-1-AD-1",
+              availability_domain=AD,
               shape="VM.Standard.A1.Flex",
               shape_config=LaunchInstanceShapeConfigDetails(ocpus=1.0, memory_in_gbs=6.0),
               source_details=InstanceSourceViaImageDetails(
                   image_id="ocid1.image.oc1.ap-osaka-1.aaaaaaaa6khppijkczxyz27cck4wiwitvtffgj52vd6ttcgfsrhuqtewkc3q"
               ),
-              subnet_id="ocid1.subnet.oc1.ap-osaka-1.aaaaaaaaxfhwg7wtd3zqfytdxlo62uzwlewfkeaxsco7ymwgyzfenn7pr6uq",
               metadata={"ssh_authorized_keys": PUBKEY},
-              create_vnic_details=CreateVnicDetails(assign_public_ip=True),
+              create_vnic_details=CreateVnicDetails(
+                  subnet_id="ocid1.subnet.oc1.ap-osaka-1.aaaaaaaaxfhwg7wtd3zqfytdxlo62uzwlewfkeaxsco7ymwgyzfenn7pr6uq",
+                  assign_public_ip=True,
+              ),
               display_name="arm-free-01",
           )
           try:
