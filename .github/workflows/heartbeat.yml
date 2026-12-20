@@ -1,0 +1,144 @@
+name: Daily Heartbeat
+
+on:
+  schedule:
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Summarize last 24h and push daily report
+        env:
+          SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, json, urllib.request, urllib.parse
+          from datetime import datetime, timezone, timedelta
+          from collections import Counter
+
+          key = os.environ.get("SERVERCHAN_KEY", "")
+          token = os.environ.get("GITHUB_TOKEN", "")
+          repo = os.environ.get("REPO", "")
+          bj_tz = timezone(timedelta(hours=8))
+          now_utc = datetime.now(timezone.utc)
+          now_bj = now_utc.astimezone(bj_tz)
+          cutoff = now_utc - timedelta(hours=24)
+
+          base = "https://api.github.com/repos/%s/actions/workflows/grab.yml/runs" % repo
+          headers = {
+              "Authorization": "Bearer " + token,
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "oracle-arm-heartbeat",
+          }
+
+          all_runs = []
+          query_error = ""
+          for page in range(1, 6):
+              url = "%s?per_page=100&page=%d&status=completed" % (base, page)
+              req = urllib.request.Request(url, headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=25) as resp:
+                      payload = json.load(resp)
+              except Exception as e:
+                  query_error = "第 %d 页查询失败: %s" % (page, e)
+                  break
+              runs = payload.get("workflow_runs", [])
+              if not runs:
+                  break
+              all_runs.extend(runs)
+              try:
+                  oldest = datetime.fromisoformat(runs[-1]["created_at"].replace("Z", "+00:00"))
+              except Exception:
+                  oldest = cutoff
+              if oldest < cutoff:
+                  break
+
+          recent = []
+          for r in all_runs:
+              try:
+                  created = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
+              except Exception:
+                  continue
+              if created >= cutoff:
+                  recent.append((created, r))
+          recent.sort(key=lambda x: x[0], reverse=True)
+
+          counts = Counter((r.get("conclusion") or "unknown") for _, r in recent)
+          total = len(recent)
+          successes = counts.get("success", 0)
+          failures = counts.get("failure", 0) + counts.get("timed_out", 0)
+          cancelled = counts.get("cancelled", 0) + counts.get("action_required", 0)
+          others = total - successes - failures - cancelled
+
+          gaps = []
+          for i in range(len(recent) - 1):
+              gaps.append((recent[i][0] - recent[i + 1][0]).total_seconds() / 60.0)
+          max_gap = max(gaps) if gaps else 0.0
+          avg_gap = (sum(gaps) / len(gaps)) if gaps else 0.0
+
+          last_bj = recent[0][0].astimezone(bj_tz).strftime("%Y-%m-%d %H:%M") if recent else "无"
+          first_bj = recent[-1][0].astimezone(bj_tz).strftime("%Y-%m-%d %H:%M") if recent else "无"
+          last_age_min = (now_utc - recent[0][0]).total_seconds() / 60.0 if recent else 9999.0
+
+          failed_runs = [(t, r) for t, r in recent if (r.get("conclusion") in ("failure", "timed_out", "cancelled"))]
+          failed_detail = "\n".join(
+              "- " + t.astimezone(bj_tz).strftime("%m-%d %H:%M")
+              for t, _ in failed_runs[:5]
+          ) if failed_runs else "无"
+
+          issues = []
+          if not recent:
+              issues.append("24 小时内没有任何运行记录")
+          else:
+              if failures > 0:
+                  issues.append("失败 %d 次" % failures)
+              if cancelled > 0:
+                  issues.append("被取消 %d 次" % cancelled)
+              if max_gap > 25:
+                  issues.append("最大断档 %.0f 分钟" % max_gap)
+              if total < 200:
+                  issues.append("24h 仅运行 %d 次（理论约 288 次）" % total)
+              if last_age_min > 30:
+                  issues.append("最近一次距今 %.0f 分钟" % last_age_min)
+          if query_error:
+              issues.append(query_error)
+          state = "正常" if not issues else "异常"
+
+          desp = (
+              "抢机脚本 24 小时汇总（北京时间 %s）\n\n" % now_bj.strftime("%Y-%m-%d %H:%M")
+              + "【运行状态】\n"
+              + "总运行: %d 次（理论约 288 次）\n" % total
+              + "成功: %d 次 / 失败: %d 次 / 取消: %d 次 / 其他: %d 次\n" % (successes, failures, cancelled, others)
+              + "时间范围: %s ~ %s（北京时间）\n" % (first_bj, last_bj)
+              + "平均间隔: %.1f 分钟 / 最大断档: %.1f 分钟\n" % (avg_gap, max_gap)
+              + "失败时间点（最多列 5 个）: \n%s\n\n" % failed_detail
+              + "【判定】%s\n" % state
+          )
+          if issues:
+              desp += "问题: " + "；".join(issues) + "\n请到 Actions 页检查 grab.yml。\n\n"
+          desp += (
+              "说明: GitHub API 只提供运行结论，不含日志详情。\n"
+              + "success 表示脚本正常执行；日志里的 FAIL: Out of host capacity 是 Oracle 没库存，不是故障。\n"
+              + "真正抢到时会单独推送「Oracle ARM 抢到了！」。\n"
+          )
+
+          if key:
+              url = "https://sctapi.ftqq.com/%s.send" % key
+              data = urllib.parse.urlencode({
+                  "title": "Oracle ARM 每日状态: " + state + "（24h: %d 次运行）" % total,
+                  "desp": desp,
+              }).encode("utf-8")
+              try:
+                  urllib.request.urlopen(url, data, timeout=20)
+                  print("Heartbeat pushed:", state, "runs:", total)
+              except Exception as e:
+                  print("PUSH FAILED:", e)
+          else:
+              print("No SERVERCHAN_KEY, skipped push")
+          PYEOF
