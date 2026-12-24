@@ -58,7 +58,7 @@ jobs:
               compartment_id=TENANCY,
               availability_domain=AD,
               shape="VM.Standard.A1.Flex",
-              shape_config=LaunchInstanceShapeConfigDetails(ocpus=1.0, memory_in_gbs=6.0),
+              shape_config=LaunchInstanceShapeConfigDetails(ocpus=2.0, memory_in_gbs=12.0),
               source_details=InstanceSourceViaImageDetails(
                   image_id="ocid1.image.oc1.ap-osaka-1.aaaaaaaa6khppijkczxyz27cck4wiwitvtffgj52vd6ttcgfsrhuqtewkc3q"
               ),
